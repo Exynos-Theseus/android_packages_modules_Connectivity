@@ -117,6 +117,13 @@ static_assert(!minSupportedKernelVer, "NetBpfLoad must not assume min kver");
 
 static unsigned int page_size = static_cast<unsigned int>(getpagesize());
 
+// Exynos Theseus: 32-bit ARM kernel + 32-bit ARM userspace (Galaxy S II, Exynos 4210).
+// Android 17 refuses 32-bit kernels outright; on this device there is no 64-bit option,
+// so the checks below are relaxed to warnings for 32-bit ARM kernels only.
+static bool isTheseusArm32Kernel() {
+    return isKernel32Bit() && isArm();
+}
+
 typedef struct {
     const char* program_name;
     vector<char> data;
@@ -1003,6 +1010,11 @@ static int validateProg(const borrowed_fd& fd, const char* const progPinLoc) {
     if (!isUser) ALOGD("prog %s id %d len jit:%d xlat:%d", progPinLoc, progId, jitLen, xlatLen);
 
     if (!jitLen && api_level_full >= NETBPFLOAD_25Q2_VER) {
+        if (isTheseusArm32Kernel()) {
+            ALOGW("Kernel eBPF JIT failure for %s, using the interpreter (32-bit ARM kernel)",
+                  progPinLoc);
+            return 0;
+        }
         ALOGE("Kernel eBPF JIT failure for %s", progPinLoc);
         return -ENOTSUP;
     }
@@ -1351,7 +1363,7 @@ static bool loadObject(const char* const progPath, const bool useLibbpf = true) 
 static bool loadAllObjects() {
     // Enable on kernels that have the BPF CFI backports, see: b/488034908
     // b/494690861: funcs may trigger Real-time Kernel Protection (RKP)
-    bool funcs = isAtLeast26Q2 && isAtLeastKernelVersion(6, 6, 118);
+    bool funcs = isAtLeast26Q2 && isAtLeastKernelVersion(6, 6, 118) && !isTheseusArm32Kernel();
 
     if (!loadObject(BPFROOT "offload.o", /*libbpf*/false)) return false;
     if (!loadObject(BPFROOT "test.o")) return false;
@@ -1588,6 +1600,9 @@ static int doLoad(char** argv, char * const envp[]) {
 
     // Technically already required by U, but only enforce on V+
     // see also: //system/netd/tests/kernel_test.cpp TestKernel64Bit
+    if (isTheseusArm32Kernel()) {
+        ALOGW("[Theseus] 32-bit ARM kernel: not supported upstream, continuing anyway.");
+    } else {
     if (isAtLeastV && isKernel32Bit() && isAtLeastKernelVersion(5, 16)) {
         ALOGE("Android V+ platform with 32 bit kernel version >= 5.16.0 is unsupported");
         if (!isTV()) return 8;
@@ -1603,6 +1618,7 @@ static int doLoad(char** argv, char * const envp[]) {
         ALOGE("Android platform with 32 bit kernel version >= 6.7.0 is unsupported");
         return 10;
     }
+    }  // !isTheseusArm32Kernel()
 
     // Various known ABI layout issues, particularly wrt. bpf and ipsec/xfrm.
     if (isAtLeastV && isKernel32Bit() && isX86()) {
@@ -1674,6 +1690,8 @@ static int doLoad(char** argv, char * const envp[]) {
             // also exempt Arm devices upgrading with major kernel rev from T-
             // might possibly be better for them to run with a newer kernel...
             ALOGW("[Arm KernelUpRev] 32-bit userspace unsupported on 6.2+ kernels.");
+        } else if (isTheseusArm32Kernel()) {
+            ALOGW("[Theseus] 32-bit ARM kernel and userspace on a 6.2+ kernel.");
         } else if (isArm()) {
             ALOGE("[Arm] 64-bit userspace required on 6.2+ kernels (%d).", first_api_level);
             return 12;
@@ -1690,7 +1708,7 @@ static int doLoad(char** argv, char * const envp[]) {
     // Since officially Android only supports LTS, 6.13+ really means 6.18+,
     // and won't be supported before 2026, most likely Android 17 / 26Q2.
     // 6.13+ (implying 26Q2+) requires 64-bit userspace.
-    if (isUserspace32bit() && isAtLeastKernelVersion(6, 13)) {
+    if (isUserspace32bit() && isAtLeastKernelVersion(6, 13) && !isTheseusArm32Kernel()) {
         // due to previous check only reachable on Arm && (<=T kernel uprev || TV || Wear)
         ALOGE("64-bit userspace required on 6.13+ kernels.");
         return 14;
